@@ -1,0 +1,18 @@
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -4816,13 +4816,8 @@
+ 	if (!ok) {
+ 		hostapd_logger(hapd, mgmt->da, HOSTAPD_MODULE_IEEE80211,
+ 			       HOSTAPD_LEVEL_DEBUG,
+-			       "did not acknowledge association response");
+-		sta->flags &= ~WLAN_STA_ASSOC_REQ_OK;
+-		/* The STA is added only in case of SUCCESS */
+-		if (status == WLAN_STATUS_SUCCESS)
+-			hostapd_drv_sta_remove(hapd, sta->addr);
+-
+-		return;
++			       "did not acknowledge association response (ignored: rt2800usb TX status unreliable)");
++		/* mk-live/RT3070: TX status is unreliable, keep the STA */
+ 	}
+ 
+ 	if (status != WLAN_STATUS_SUCCESS)

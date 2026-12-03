@@ -1,0 +1,132 @@
+--- a/src/mk_live/video_worker.py
++++ b/src/mk_live/video_worker.py
+@@ -53,7 +53,14 @@
+ def decoder_input_options():
+     if not LOW_LATENCY:
+         return []
+-    return ['-threads', DECODE_THREADS, '-probesize', '4096', '-analyzeduration', '0']
++    opts = ['-threads', DECODE_THREADS, '-probesize', '4096', '-analyzeduration', '0']
++    # e.g. KART_VIDEO_FFMPEG_DECODER=h264_v4l2m2m for the Pi's hardware decoder
++    dec = os.environ.get('KART_VIDEO_FFMPEG_DECODER', '').strip()
++    if dec:
++        opts += ['-c:v', dec]
++    # e.g. KART_VIDEO_FFMPEG_INPUT_ARGS="-skip_loop_filter all -flags2 fast"
++    opts += os.environ.get('KART_VIDEO_FFMPEG_INPUT_ARGS', '').split()
++    return opts
+ 
+ 
+ def fps_filter_active():
+@@ -66,8 +73,32 @@
+         filters.append(f'crop={CROP}')
+     if fps_filter_active():
+         filters.append(f'fps={FPS_OUT}')
++    # e.g. KART_VIDEO_SCALE=640:360 to make MJPEG encoding cheaper on a Pi 3B
++    scale = os.environ.get('KART_VIDEO_SCALE', '').strip()
++    if scale:
++        filters.append(f'scale={scale}:flags=fast_bilinear')
+     return ['-vf', ','.join(filters)] if filters else []
+ MJPEG_MAX_FPS = float(os.environ.get('KART_MJPEG_MAX_FPS', '30'))
++# Pi 3B: ffmpeg needs >1 s to start, so a 1 s drain timeout restarts it forever.
++FFMPEG_STDIN_TIMEOUT = float(os.environ.get('KART_VIDEO_FFMPEG_STDIN_TIMEOUT', '1.0'))
++# Pi 3B: decode, scale and JPEG-encode on the GPU with GStreamer instead of ffmpeg.
++GST_PIPELINE = os.environ.get('KART_VIDEO_GST', '0') in ('1', 'true', 'yes')
++GST_SIZE = os.environ.get('KART_VIDEO_GST_SIZE', '640x360').lower().split('x')
++GST_JPEG_QUALITY = int(os.environ.get('KART_VIDEO_GST_JPEG_QUALITY', '75'))
++
++
++def gst_command():
++    # 'native' (or 1280x720, the SPS-cropped decoder output) skips the ISP
++    # scaler: decoder -> JPEG encoder directly is much faster at 720p.
++    if GST_SIZE in (['native'], ['1280', '720']):
++        scale = []
++    else:
++        w, h = GST_SIZE
++        scale = ['v4l2convert', '!', f'video/x-raw,width={w},height={h}', '!']
++    return ['gst-launch-1.0', '-q', 'fdsrc', 'fd=0', '!', 'h264parse', '!',
++            'v4l2h264dec', '!', *scale,
++            'v4l2jpegenc', f'extra-controls=c,compression_quality={GST_JPEG_QUALITY}', '!',
++            'fdsink', 'fd=1', 'sync=false']
+ BATCH_DECODE_INTERVAL = float(os.environ.get('KART_VIDEO_BATCH_DECODE_INTERVAL', '0'))
+ BATCH_DECODE_FRAMES = int(os.environ.get('KART_VIDEO_BATCH_DECODE_FRAMES', '40'))
+ BATCH_DECODE_TIMEOUT = float(os.environ.get('KART_VIDEO_BATCH_DECODE_TIMEOUT', '1.5'))
+@@ -897,6 +928,8 @@
+         ]
+         cmd += output_filters()
+         cmd += ['-q:v', '5', '-f', 'mjpeg', 'pipe:1']
++        if GST_PIPELINE:
++            cmd = gst_command()
+         self.proc = await asyncio.create_subprocess_exec(
+             *cmd,
+             stdin=asyncio.subprocess.PIPE,
+@@ -907,7 +940,7 @@
+         self.proc_arrivals.clear()
+         self.proc_written = 0
+         self.proc_jpegs = 0
+-        self.proc.stdin.write(self.sps_pps)
++        self.proc.stdin.write(patch_sps_for_browser(self.sps_pps) if GST_PIPELINE else self.sps_pps)
+         if self.fake_idr_bytes:
+             self.proc.stdin.write(self.fake_idr_bytes)
+         await self.proc.stdin.drain()
+@@ -1076,12 +1109,17 @@
+                     self.decoder_synced = True
+                     self.idr_restarts += 1
+                     self.last_error = f'{reason} ffmpeg on IDR frame {frame_no}'
+-                if frame_no % 120 == 1:
+-                    self.proc.stdin.write(self.sps_pps)
+-                self.proc.stdin.write(frame)
++                if GST_PIPELINE:
++                    if frame_no % 120 == 1:
++                        self.proc.stdin.write(patch_sps_for_browser(self.sps_pps))
++                    self.proc.stdin.write(patch_sps_for_browser(frame) if 5 in nts else frame)
++                else:
++                    if frame_no % 120 == 1:
++                        self.proc.stdin.write(self.sps_pps)
++                    self.proc.stdin.write(frame)
+                 self.proc_arrivals.append(arrived)
+                 self.proc_written += 1
+-                await asyncio.wait_for(self.proc.stdin.drain(), timeout=1.0)
++                await asyncio.wait_for(self.proc.stdin.drain(), timeout=FFMPEG_STDIN_TIMEOUT)
+             except Exception as e:
+                 self.last_error = f'ffmpeg stdin: {type(e).__name__}: {e}'
+                 self.decoder_synced = False
+@@ -1546,21 +1584,28 @@
+         return 0
+ 
+     def _nal_units(self, frame):
++        # Fast start-code scan via bytes.find (same result as the former
++        # byte-by-byte loop, which was too slow on a Raspberry Pi 3B).
++        if isinstance(frame, memoryview):
++            frame = frame.tobytes()
+         out = []
++        n = len(frame)
++        lim = n - 3
+         i = 0
+-        while i < len(frame) - 3:
+-            if frame[i:i + 4] == START4:
+-                j = i + 4
+-                if j < len(frame):
+-                    out.append({'offset': i, 'start_len': 4, 'type': frame[j] & 31, 'header': frame[j]})
+-                i = j
+-            elif frame[i:i + 3] == START3:
+-                j = i + 3
+-                if j < len(frame):
+-                    out.append({'offset': i, 'start_len': 3, 'type': frame[j] & 31, 'header': frame[j]})
+-                i = j
++        while i < lim:
++            k = frame.find(START3, i)
++            if k < 0:
++                break
++            if k - 1 >= i and frame[k - 1] == 0:
++                s, sl = k - 1, 4
+             else:
+-                i += 1
++                s, sl = k, 3
++            if s >= lim:
++                break
++            j = s + sl
++            if j < n:
++                out.append({'offset': s, 'start_len': sl, 'type': frame[j] & 31, 'header': frame[j]})
++            i = j
+         return out
+ 
+     def _split_access_units(self, frame):
