@@ -35,6 +35,8 @@ tools/
   drive_once.py                   WebSocket でカートを動かす見本（右にハンドル＋アクセル 1 秒）
   vision_test.py                  カメラ画像をローカル VLM（Ollama）に見せて判断させる
   record_h264.py                  カートの H.264 を録画（ベンチマーク用）
+  pi-off.sh                       Mac から Pi を安全にシャットダウン（停止を確認してから「抜いて OK」と表示）
+Pi電源オフ.command                 Finder でダブルクリックすると pi-off.sh を実行（macOS）
 SETUP_Pi3B_BUFFALO.md             セットアップ・インストールガイド（日本語）
 AGENTS.md                         AI エージェント向けの実行チェックリスト（英語）
 ```
