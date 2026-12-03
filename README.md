@@ -6,6 +6,8 @@
 
 👉 **手順はこちら: [SETUP_Pi3B_BUFFALO.md](SETUP_Pi3B_BUFFALO.md)**
 
+🤖 **AI エージェント（Claude Code など）に任せる場合:** 「このリポジトリの [AGENTS.md](AGENTS.md) に従ってセットアップして」と頼んでください。ペアリングなど人がやる作業は、エージェントが案内します。
+
 ## ポイント
 
 | 問題 | 対策 |
@@ -34,6 +36,7 @@ tools/
   vision_test.py                  カメラ画像をローカル VLM（Ollama）に見せて判断させる
   record_h264.py                  カートの H.264 を録画（ベンチマーク用）
 SETUP_Pi3B_BUFFALO.md             セットアップ・インストールガイド（日本語）
+AGENTS.md                         AI エージェント向けの実行チェックリスト（英語）
 ```
 
 ## 動作確認した環境
